@@ -212,6 +212,13 @@ async def upload_research(request: Request, file: UploadFile = File(...)):
                 db.set_status(con, pid, "skipped", note="not a fit: " + str(item["skip"])[:300])
             done.append(f"#{pid} skipped")
             continue
+        new_email = (item.get("new_email") or "").strip().lower()
+        if new_email and "@" in new_email and new_email != (p["email"] or "").lower():
+            with db.connect() as con:
+                con.execute("UPDATE prospects SET email=?, other_emails=TRIM(COALESCE(other_emails,'') || ' ' || ?) WHERE id=?",
+                            (new_email, "old: " + (p["email"] or ""), pid))
+                db.log_event(con, pid, "email_changed", f"{p['email']} -> {new_email}")
+            p = dict(p, email=new_email)
         if item.get("checks"):
             serp.add(pid, item["checks"])
         if "first_name" in item:
