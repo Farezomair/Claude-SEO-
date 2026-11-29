@@ -115,10 +115,13 @@ def reply_with(con, p, kind, **extra):
 
 def check_bounce_rate(con):
     lim = config.load()["limits"]
-    sent = len(sequence.sent_today(con))
+    # Only first emails can bounce (follow-ups go to addresses that already accepted mail), so measure against them.
+    # One bounce alone never pauses: it used to stop a whole day's sending after a single bad address.
+    sent = sum(1 for m in sequence.sent_today(con) if m["kind"] == "email1")
     start = sequence.now_et().replace(hour=0, minute=0, second=0).astimezone(sequence.ZoneInfo("UTC")).isoformat()
     bounces = con.execute("SELECT COUNT(*) c FROM events WHERE event='bounce' AND at>=?", (start,)).fetchone()["c"]
-    if bounces and sent >= lim["bounce_min_sample"] and bounces / sent > lim["bounce_pause_rate"] and not sequence.paused(con):
+    if (bounces >= int(lim.get("bounce_pause_min", 2)) and sent and bounces / sent > float(lim.get("bounce_pause_first_rate", 0.2))
+            and not sequence.paused(con)):
         tomorrow = (sequence.now_et().date() + timedelta(days=1)).isoformat()
         db.set_meta(con, "auto_paused_until", tomorrow)
         db.set_meta(con, "auto_paused_reason", f"{bounces} bounces out of {sent} sent today")
