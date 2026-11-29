@@ -81,6 +81,27 @@ def stats(con, since_iso=None) -> dict:
     return out
 
 
+def daily(con, days=14) -> list:
+    """Emails actually sent per day (New York time), newest first: centers' first emails, follow-ups, link outreach, other."""
+    from datetime import timedelta
+    start = (sequence.now_et() - timedelta(days=days)).astimezone(sequence.ZoneInfo("UTC")).isoformat()
+    rows = con.execute("""SELECT m.kind, m.sent_at, COALESCE(p.website_check,'') AS wc FROM messages m JOIN prospects p ON p.id=m.prospect_id
+                          WHERE m.direction='out' AND m.status='sent' AND m.sent_at>=?""", (start,)).fetchall()
+    by = {}
+    for r in rows:
+        d = sequence.to_et(r["sent_at"]).date().isoformat()
+        x = by.setdefault(d, {"date": d, "first_emails": 0, "follow_ups": 0, "link_requests": 0, "link_nudges": 0, "other": 0, "total": 0})
+        link = r["wc"] == LINK
+        if r["kind"] == "email1":
+            x["link_requests" if link else "first_emails"] += 1
+        elif r["kind"] in ("fu1", "fu2", "pa_fu1", "pa_fu2", "link_fu1"):
+            x["link_nudges" if link else "follow_ups"] += 1
+        else:
+            x["other"] += 1
+        x["total"] += 1
+    return sorted(by.values(), key=lambda v: v["date"], reverse=True)
+
+
 def stats_lines(con) -> list:
     from datetime import timedelta
     week = (sequence.now_et() - timedelta(days=7)).astimezone(sequence.ZoneInfo("UTC")).isoformat()

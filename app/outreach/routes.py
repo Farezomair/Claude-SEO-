@@ -146,7 +146,7 @@ def stats_json(request: Request):
         bounced = [dict(id=x["id"], center=x["center"], email=x["email"], state=x["state"], website=x["website"],
                         notes=(x["notes"] or "")[-160:], updated=x["updated_at"])
                    for x in con.execute("SELECT * FROM prospects WHERE status='bounced' ORDER BY updated_at")]
-        return JSONResponse({"bounced": bounced, "all_time": digest.stats(con), "last_7_days": digest.stats(con, week),
+        return JSONResponse({"by_day": digest.daily(con, 21), "bounced": bounced, "all_time": digest.stats(con), "last_7_days": digest.stats(con, week),
                              "first_send_date": db.get_meta(con, "first_send_date"), "digest_text": digest.stats_lines(con)})
 
 
