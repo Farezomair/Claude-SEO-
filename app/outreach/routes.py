@@ -135,6 +135,18 @@ def status_json(request: Request):
     return JSONResponse(health.check())
 
 
+@router.get("/outreach/stats")
+def stats_json(request: Request):
+    """Running cold email totals (all time and last 7 days), the same numbers as the daily digest."""
+    if (r := _guard(request)):
+        return r
+    from datetime import timedelta
+    with db.connect() as con:
+        week = (sequence.now_et() - timedelta(days=7)).astimezone(sequence.ZoneInfo("UTC")).isoformat()
+        return JSONResponse({"all_time": digest.stats(con), "last_7_days": digest.stats(con, week),
+                             "first_send_date": db.get_meta(con, "first_send_date"), "digest_text": digest.stats_lines(con)})
+
+
 @router.get("/outreach/research-queue")
 def research_queue_json(request: Request):
     if (r := _guard(request)):
