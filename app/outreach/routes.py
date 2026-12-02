@@ -314,6 +314,26 @@ async def send_audit(request: Request, pid: int, first_fix: str = Form(...), fil
     return _back(f"Audit NOT sent to #{pid}: the email was blocked by the rules or sending is paused. See the activity log.")
 
 
+@router.post("/outreach/placement-test")
+def placement_test(request: Request, to: str = Form(...), kind: str = Form("email1")):
+    """Send an exact copy of the latest real sent email (subject and body) to a test inbox.
+    Used to check inbox vs spam placement. Not logged as outreach and not tied to any prospect."""
+    if (r := _guard(request)):
+        return r
+    to = to.strip()
+    if "@" not in to:
+        return JSONResponse({"ok": False, "error": "bad address"}, status_code=400)
+    with db.connect() as con:
+        row = con.execute("""SELECT subject, body, sent_at FROM messages WHERE direction='out' AND status='sent' AND kind=?
+                             ORDER BY sent_at DESC LIMIT 1""", (kind,)).fetchone()
+    if not row:
+        return JSONResponse({"ok": False, "error": f"no sent {kind} to copy"}, status_code=404)
+    m = mailer.build(to, row["subject"], row["body"])
+    mailer.send(m)
+    return JSONResponse({"ok": True, "to": to, "kind": kind, "subject": row["subject"], "copied_from_sent_at": row["sent_at"],
+                         "message_id": m["Message-ID"]})
+
+
 @router.post("/outreach/control/{action}")
 def control(request: Request, action: str):
     if (r := _guard(request)):
