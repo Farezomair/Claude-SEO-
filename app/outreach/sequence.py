@@ -171,7 +171,8 @@ def send_message(con, p, kind, subject, body, attachment=None, dry_run=False, to
 
 
 def first_sent_at(con, pid, kind):
-    r = con.execute("SELECT sent_at FROM messages WHERE prospect_id=? AND kind=? AND status='sent' ORDER BY id LIMIT 1",
+    # The LATEST one: a prospect re-contacted at a new address (a second first email) restarts its follow-up clock.
+    r = con.execute("SELECT sent_at FROM messages WHERE prospect_id=? AND kind=? AND status='sent' ORDER BY id DESC LIMIT 1",
                     (pid, kind)).fetchone()
     return to_et(r["sent_at"]) if r else None
 
