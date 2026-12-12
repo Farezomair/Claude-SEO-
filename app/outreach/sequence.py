@@ -203,6 +203,26 @@ def due_followups(con):
     return due
 
 
+def inbound_blocks_followup(con, pid):
+    """Safety net: a follow-up never goes out if something came in from them after our last email,
+    unless that message was read and explicitly allows one (out of office, or an auto-ack marked followup_ok)."""
+    last_out = con.execute("SELECT MAX(sent_at) AS t FROM messages WHERE prospect_id=? AND direction='out' AND status='sent'",
+                           (pid,)).fetchone()["t"]
+    rows = con.execute("SELECT created_at, classification FROM messages WHERE prospect_id=? AND direction='in' ORDER BY id",
+                       (pid,)).fetchall()
+    for r in rows:
+        if last_out and r["created_at"] and r["created_at"] < last_out:
+            continue
+        try:
+            c = json.loads(r["classification"] or "{}")
+        except Exception:
+            c = {}
+        if c.get("category") == "out_of_office" or c.get("followup_ok"):
+            continue
+        return c.get("summary") or "a reply that was not classified"
+    return None
+
+
 def ready_first_emails(con, limit, link=False):
     cfg = config.load()
     tgt = cfg["targeting"]
@@ -279,6 +299,12 @@ def run_send(dry_run=False, wait=True, process_inbox=None):
                         "email1": None}[kind]
             if expected and fresh["status"] != expected:
                 continue  # they replied or something changed since we queued
+            if kind != "email1":
+                why = inbound_blocks_followup(con, fresh["id"])
+                if why:
+                    db.set_status(con, fresh["id"], "needs_owner", note=f"follow-up held, they wrote back: {why}")
+                    print(f"  held {kind} for {fresh['center']}: they wrote back ({why})")
+                    continue
             if kind == "email1":
                 if fresh["status"] not in ("drafted", "approved"):
                     continue

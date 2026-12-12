@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from . import config, db, llm, mailer, sequence, templates
 
 ACTIVE = ("email1_sent", "fu1_sent", "sequence_finished", "audit_requested", "audit_sent", "pa_fu1_sent",
-          "handed_off", "ooo", "later", "needs_owner", "replied", "warm")
+          "handed_off", "ooo", "later", "needs_owner", "replied", "warm", "wrong_inbox")
 
 
 class ReplyClass(BaseModel):
@@ -29,9 +29,21 @@ class ReplyClass(BaseModel):
     referred_name: str = Field(description="for wrong_person: the name they point to, else empty")
     referred_email: str = Field(description="for wrong_person: the email they point to, else empty")
     contains_patient_info: bool = Field(description="true if the message includes any information about a patient or a person's health or treatment")
+    auto_kind: Literal["none", "received_will_reply", "patient_or_clinical_line", "not_monitored", "points_elsewhere",
+                       "other_automatic"] = Field(
+        description="only for automatic messages, else none. received_will_reply = says the message was received and a "
+                    "person will answer; patient_or_clinical_line = the inbox serves patients or clinicians (forwarded to "
+                    "a provider, appointment line, crisis or 911 notice, patient portal), so a business email does not "
+                    "belong there; not_monitored = the address is not checked, closed or the person left; points_elsewhere "
+                    "= gives another address or person to contact; other_automatic = anything else automatic")
+    followup_ok: bool = Field(
+        description="true only if a person who read this message would find a normal sales follow-up to this same address "
+                    "sensible (for example a plain 'we got your email' auto-ack from a general business inbox). false for "
+                    "patient or clinical lines, unmonitored inboxes, messages pointing elsewhere, and anything unclear")
 
 
-SYSTEM = """You sort replies to cold emails from a small SEO agency for addiction treatment centers. The first email pointed out one problem on their website or Google results and gave the fix for free; follow-ups offer to check more searches and write it up. Classify the reply. Quoted text from our own earlier emails is not part of their reply; judge only what they wrote."""
+SYSTEM = """You sort replies to cold emails from a small SEO agency for addiction treatment centers. The first email pointed out one problem on their website or Google results and gave the fix for free; follow-ups offer to check more searches and write it up. Classify the reply. Quoted text from our own earlier emails is not part of their reply; judge only what they wrote.
+Read automatic replies carefully: they tell us whether this inbox is the right place for a business email at all. A reply that says the message was forwarded to a provider or clinician, gives a crisis line or says to call 911, or points to a patient portal means the address serves patients, so our emails do not belong there."""
 
 
 def _dec(v):
@@ -186,7 +198,7 @@ def handle_reply(con, p, msg, from_addr, verbose):
                            ReplyClass, effort="low", max_tokens=4000)
     except RuntimeError as e:
         c = ReplyClass(category="other", summary=f"(could not classify: {e})", return_date="", referred_name="",
-                       referred_email="", contains_patient_info=False)
+                       referred_email="", contains_patient_info=False, auto_kind="none", followup_ok=False)
     stored = "[removed: may contain patient information]" if c.contains_patient_info else body
     con.execute("""INSERT INTO messages(prospect_id,kind,direction,status,to_addr,from_addr,subject,body,message_id,
                    in_reply_to,classification,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -202,6 +214,7 @@ def handle_reply(con, p, msg, from_addr, verbose):
     after_audit = p["status"] in ("audit_sent", "pa_fu1_sent", "handed_off")
     cat = c.category
     if cat == "auto_reply":
+        handle_auto_reply(con, p, c, stored, verbose)
         return
     if cat == "unsubscribe":
         reply_with(con, p, "optout_ack")
@@ -250,3 +263,33 @@ def handle_reply(con, p, msg, from_addr, verbose):
           f"{p['center']} ({p['website']}) replied.\n\nSummary: {c.summary}{extra}\n\n"
           f"Their message:\n{stored}\n\nReply to them yourself as {cfg['sender']['name']}, from {cfg['sender']['email']}. "
           f"The sequence for this center has stopped.")
+
+
+def handle_auto_reply(con, p, c, stored, verbose=False):
+    """An automatic reply is read, not ignored: it decides whether any follow-up should go to this address at all."""
+    kind = c.auto_kind
+    if kind == "received_will_reply" and c.followup_ok and p["status"] in ("email1_sent", "fu1_sent"):
+        back = (sequence.now_et().date() + timedelta(days=5)).isoformat()
+        db.set_status(con, p["id"], "ooo", next_action_at=back,
+                      note=f"auto reply, waiting 5 days for a person: {c.summary} | resume: {p['status']}")
+        if verbose:
+            print(f"  auto reply from {p['center']}: waiting until {back}")
+        return
+    if kind in ("patient_or_clinical_line", "not_monitored"):
+        db.set_status(con, p["id"], "wrong_inbox", note=f"stopped, wrong inbox ({kind.replace('_', ' ')}): {c.summary}")
+        if verbose:
+            print(f"  auto reply from {p['center']}: wrong inbox, sequence stopped")
+        return
+    if kind == "points_elsewhere" and (c.referred_email or c.referred_name):
+        db.set_status(con, p["id"], "needs_owner", note=f"auto reply points to {c.referred_name} {c.referred_email}".strip())
+        alert(f"{p['center']}: automatic reply points to another contact",
+              f"{p['center']} ({p['website']}) sent an automatic reply.\n\nSummary: {c.summary}\n"
+              f"It points to: {c.referred_name} {c.referred_email}\n\nTheir message:\n{stored}\n\n"
+              f"The sequence for this center has stopped. Nothing else was sent.")
+        return
+    # Anything else automatic: stop the follow-ups unless the message clearly allows one.
+    if c.followup_ok and p["status"] in ("email1_sent", "fu1_sent"):
+        back = (sequence.now_et().date() + timedelta(days=3)).isoformat()
+        db.set_status(con, p["id"], "ooo", next_action_at=back, note=f"auto reply: {c.summary} | resume: {p['status']}")
+        return
+    db.set_status(con, p["id"], "wrong_inbox", note=f"stopped after automatic reply ({kind.replace('_', ' ')}): {c.summary}")

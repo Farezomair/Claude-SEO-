@@ -20,7 +20,7 @@ STATUS_LABELS = {
     "audit_requested": "Said yes: audit to build", "warm": "Said thanks (warm)", "needs_owner": "Waiting on your reply",
     "handed_off": "Handed to you", "audit_sent": "Audit sent", "pa_fu1_sent": "Audit sent, followed up",
     "email1_sent": "First email sent", "fu1_sent": "Follow-up 1 sent", "sequence_finished": "No reply, finished",
-    "later": "Not now", "ooo": "Out of office", "dnc": "Do not contact", "bounced": "Bounced",
+    "later": "Not now", "ooo": "Paused (out of office or auto reply)", "wrong_inbox": "Wrong inbox, stopped", "dnc": "Do not contact", "bounced": "Bounced",
     "approved": "Ready to send", "needs_review": "Draft needs your review", "skipped": "Skipped",
     "new": "Not researched yet",
 }
@@ -155,6 +155,37 @@ def research_queue_json(request: Request):
     if (r := _guard(request)):
         return r
     return JSONResponse(research_queue(20))
+
+
+@router.get("/outreach/export-prospects")
+def export_prospects(request: Request):
+    """Read-only: every contacted prospect with its outbound emails and the classification of anything that came back.
+    Inbound bodies are left out (they can hold patient information)."""
+    if (r := _guard(request)):
+        return r
+    with db.connect() as con:
+        ps = [dict(x) for x in con.execute("SELECT id, center, state, email, status, priority, website_check, website, notes "
+                                           "FROM prospects WHERE status NOT IN ('new','skipped')")]
+        for p in ps:
+            p["notes"] = (p["notes"] or "")[-300:]
+            p["messages"] = [dict(kind=m["kind"], direction=m["direction"], status=m["status"], sent_at=m["sent_at"],
+                                  created_at=m["created_at"], subject=m["subject"],
+                                  body=m["body"] if m["direction"] == "out" else None,
+                                  classification=m["classification"])
+                             for m in con.execute("SELECT * FROM messages WHERE prospect_id=? ORDER BY id", (p["id"],))]
+    return JSONResponse(ps)
+
+
+@router.get("/outreach/needs-new-contact")
+def needs_new_contact(request: Request):
+    """Prospects stopped because the address was a patient line or unmonitored: research a business contact,
+    then upload it as new_email with a fresh first email."""
+    if (r := _guard(request)):
+        return r
+    with db.connect() as con:
+        rows = [dict(x) for x in con.execute("SELECT id, center, website, state, email, notes FROM prospects "
+                                             "WHERE status='wrong_inbox' ORDER BY updated_at")]
+    return JSONResponse(rows)
 
 
 @router.get("/outreach/audit-queue")
